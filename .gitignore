@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+ENV/
+
+# Environment variables
+.env
+
+# Evolution results
+compression/results_*/
+compression/*.sqlite
+compression/test_*/
+
+# Data files (can be regenerated)
+data/**/*.txt
+data/**/*.xml
+data/*.xml.bz2
+!data/README.md
+!data/prepare_data.py
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# Logs
+*.log
+*.out
+
+# Keep gitkeep files
+!*/.gitkeep
+
+# Keep egg-info out version control
+*.egg-info
+
+# Shinka evolve code, installed during setup
+shinka/
+
+# Results of the compression algorithm
+results_compression/
