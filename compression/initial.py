@@ -1,138 +1,203 @@
 """Python script designed to compress english text losslessly with maximum efficiency"""
-# This starts with a basic implementation of a ZIP algorithm
+# This starts with a PyTorch autoencoder example that uses train() and run_experiment().
 
 # EVOLVE-BLOCK-START
-"""Python script to compress english text"""
+"""Python script to compress english text using a PyTorch autoencoder.
 
+Uses train(text, results_dir) to train the model, then run_experiment(text, results_dir)
+to compress (encode) and decompress (decode). Model is saved under results_dir/model/
+so the evaluator counts it in total compressed size.
 """
-Simple LZ78 Compression Algorithm
-"""
 
-def compress(text):
-    """
-    Compress text using LZ78 algorithm.
-    Returns list of (index, character) tuples.
-    """
-    dictionary = {}
-    result = []
-    current = ""
-    dict_index = 1
-    
-    for char in text:
-        current_plus = current + char
-        
-        if current_plus in dictionary:
-            current = current_plus
-        else:
-            # Output (index of current, new character)
-            index = dictionary.get(current, 0)
-            result.append((index, char))
-            
-            # Add new entry to dictionary
-            dictionary[current_plus] = dict_index
-            dict_index += 1
-            
-            current = ""
-    
-    # Handle any remaining text
-    if current:
-        index = dictionary.get(current, 0)
-        result.append((index, ''))
-    
-    return result
+import os
+import pickle
+from typing import List, Optional, Tuple, Any
+
+import torch
+import torch.nn as nn
+import numpy as np
+
+# Fixed config (evolved code can change these)
+CHUNK_SIZE = 32
+VOCAB_SIZE = 256  # bytes 0-255
+EMBED_DIM = 8
+HIDDEN_DIM = 128
+LATENT_DIM = 64
+TRAIN_EPOCHS = 5
+DEVICE = "cpu"
+MODEL_FILENAME = "model.pt"
 
 
-def decompress(compressed):
+def _chunk_bytes(data: bytes) -> List[bytes]:
+    """Split bytes into chunks of CHUNK_SIZE; pad last chunk with zeros."""
+    chunks = []
+    for i in range(0, len(data), CHUNK_SIZE):
+        chunk = data[i : i + CHUNK_SIZE]
+        if len(chunk) < CHUNK_SIZE:
+            chunk = chunk + bytes(CHUNK_SIZE - len(chunk))
+        chunks.append(chunk)
+    return chunks if chunks else [bytes(CHUNK_SIZE)]  # at least one chunk for empty input
+
+
+class TextAutoencoder(nn.Module):
+    """Chunk-based autoencoder: 32 bytes -> latent -> 32 bytes (lossless via argmax)."""
+
+    def __init__(self):
+        super().__init__()
+        self.embed = nn.Embedding(VOCAB_SIZE, EMBED_DIM)
+        input_dim = CHUNK_SIZE
+        self.encoder = nn.Sequential(
+            nn.Linear(input_dim, LATENT_DIM),  # Directly map to latent dimension
+            nn.ReLU(),
+            nn.Linear(HIDDEN_DIM, LATENT_DIM),
+        )
+        self.decoder = nn.Sequential(
+            nn.Linear(LATENT_DIM, HIDDEN_DIM),
+            nn.ReLU(),
+            nn.Linear(HIDDEN_DIM, CHUNK_SIZE * VOCAB_SIZE),
+        )
+
+    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        # x: (batch, CHUNK_SIZE) long
+        batch = x.size(0)
+        emb = self.embed(x)  # (batch, CHUNK_SIZE, EMBED_DIM)
+        flat = emb.view(batch, -1)
+        latent = self.encoder(flat)
+        out = self.decoder(latent)
+        logits = out.view(batch, CHUNK_SIZE, VOCAB_SIZE)
+        return latent, logits
+
+
+def train(text: str, results_dir: str) -> None:
     """
-    Decompress LZ78 compressed data.
-    Takes list of (index, character) tuples.
-    Returns original text.
+    Train the autoencoder on the given text and save the model under results_dir/model/.
+    Called once by the evaluator before run_experiment.
     """
-    dictionary = {0: ""}
-    result = []
-    dict_index = 1
-    
-    for index, char in compressed:
-        # Get the string from dictionary and add new character
-        entry = dictionary[index] + char
-        result.append(entry)
-        
-        # Add to dictionary
-        dictionary[dict_index] = entry
-        dict_index += 1
-    
-    return ''.join(result)
+    if not text:
+        return
+    model = TextAutoencoder().to(DEVICE)
+    opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+    data = text.encode("utf-8")
+    chunks = _chunk_bytes(data)
+    # Build batch tensor (batch, CHUNK_SIZE)
+    batch_tensor = torch.tensor(
+        [[b for b in chunk] for chunk in chunks],
+        dtype=torch.long,
+        device=DEVICE,
+    )
+    model.train()
+    for _ in range(TRAIN_EPOCHS):
+        opt.zero_grad()
+        _, logits = model(batch_tensor)
+        target = batch_tensor
+        loss = nn.functional.mse_loss(
+            logits.view(-1, VOCAB_SIZE), target.view(-1).float(), reduction="mean"
+        )
+        loss.backward()
+        opt.step()
+    model.eval()
+    model_dir = os.path.join(results_dir, "model")
+    os.makedirs(model_dir, exist_ok=True)
+    path = os.path.join(model_dir, MODEL_FILENAME)
+    torch.save({"model_state": model.state_dict()}, path)
+
+
+def _get_model_path(results_dir: Optional[str]) -> Optional[str]:
+    if not results_dir:
+        return None
+    return os.path.join(results_dir, "model", MODEL_FILENAME)
+
+
+def compress(text: str, results_dir: Optional[str] = None) -> Any:
+    """
+    Encode text using the trained autoencoder.
+    Returns a structure suitable for pickle: list of latent vectors plus original byte length.
+    """
+    path = _get_model_path(results_dir)
+    if not path or not os.path.isfile(path):
+        # No model: fallback to storing raw bytes as "compressed" (no compression)
+        data = text.encode("utf-8")
+        return {"raw": list(data), "original_length": len(data)}
+    ckpt = torch.load(path, map_location=DEVICE, weights_only=True)
+    model = TextAutoencoder().to(DEVICE)
+    model.load_state_dict(ckpt["model_state"])
+    model.eval()
+    data = text.encode("utf-8")
+    original_length = len(data)
+    chunks = _chunk_bytes(data)
+    batch_tensor = torch.tensor(
+        [[b for b in chunk] for chunk in chunks],
+        dtype=torch.long,
+        device=DEVICE,
+    )
+    with torch.no_grad():
+        latent, _ = model(batch_tensor)
+    # Return picklable data: list of numpy arrays (one per chunk) and original length
+    latents = [latent[i].cpu().numpy().tolist() for i in range(latent.size(0))]
+    return {"latents": latents, "original_length": original_length}
+
+
+def decompress(compressed: Any, results_dir: Optional[str] = None) -> str:
+    """Decode compressed data back to text using the saved model."""
+    if "raw" in compressed:
+        data = bytes(compressed["raw"])
+        return data[: compressed["original_length"]].decode("utf-8")
+    path = _get_model_path(results_dir)
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError("Model not found; run train() first or pass results_dir")
+    ckpt = torch.load(path, map_location=DEVICE, weights_only=True)
+    model = TextAutoencoder().to(DEVICE)
+    model.load_state_dict(ckpt["model_state"])
+    model.eval()
+    latents = compressed["latents"]
+    original_length = compressed["original_length"]
+    tensor = torch.tensor(latents, dtype=torch.float32, device=DEVICE)
+    batch = tensor.size(0)
+    with torch.no_grad():
+        out = model.decoder(tensor)
+        logits = out.view(batch, CHUNK_SIZE, VOCAB_SIZE)
+    indices = logits.argmax(dim=-1).cpu().numpy()
+    bytes_list = []
+    for i in range(batch):
+        for j in range(CHUNK_SIZE):
+            if len(bytes_list) >= original_length:
+                break
+            bytes_list.append(indices[i, j])
+        if len(bytes_list) >= original_length:
+            break
+    data = bytes(bytes_list[:original_length])
+    return data.decode("utf-8")
 
 
 # EVOLVE-BLOCK-END
 
 
-def run_experiment(text: str):
+def run_experiment(text: str, results_dir=None):
     """
     Main experiment function called by the evaluator.
     Compresses text and returns (compressed_data, decompressed_text).
-    
-    The size calculation is done by the evaluator to prevent reward hacking.
-    
-    Args:
-        text: The text to compress
-        
-    Returns:
-        Tuple of (compressed_data, decompressed_text)
+    Uses the model saved under results_dir/model/ if train() was called.
     """
-    compressed_data = compress(text)
-    decompressed_text = decompress(compressed_data)
-    
+    compressed_data = compress(text, results_dir)
+    decompressed_text = decompress(compressed_data, results_dir)
     return compressed_data, decompressed_text
 
 
 # Test the implementation
 if __name__ == "__main__":
-    import pickle
-    
-    # Test 1: Simple text
-    text = "ABABABABABA"
-    print(f"Original text: {text}")
-    print(f"Original size: {len(text.encode('utf-8'))} bytes")
-    
-    compressed, decompressed = run_experiment(text)
-    size_bytes = len(pickle.dumps(compressed))
-    
-    print(f"\nCompressed: {compressed}")
-    print(f"Compressed size: {size_bytes} bytes ({len(compressed)} tuples)")
-    print(f"Decompressed: {decompressed}")
-    
-    # Lossless check
-    print(f"\nLossless check: {text == decompressed} ✓" if text == decompressed else "\nLossless check: False ✗")
-    
-    # Test 2: More complex text
-    print("\n" + "="*60 + "\n")
-    text2 = "the cat in the hat sat on the mat with the bat"
-    print(f"Original text: {text2}")
-    print(f"Original size: {len(text2.encode('utf-8'))} bytes")
-    
-    compressed2, decompressed2 = run_experiment(text2)
-    size_bytes2 = len(pickle.dumps(compressed2))
-    
-    print(f"\nCompressed: {str(compressed2)[:50]}... (showing first 50 chars)")
-    print(f"Compressed size: {size_bytes2} bytes ({len(compressed2)} tuples)")
-    print(f"Decompressed: {decompressed2}")
-    
-    # Lossless check
-    print(f"\nLossless check: {text2 == decompressed2} ✓" if text2 == decompressed2 else "\nLossless check: False ✗")
-    
-    # Test 3: Highly repetitive
-    print("\n" + "="*60 + "\n")
-    text3 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    print(f"Original text: {text3}")
-    print(f"Original size: {len(text3.encode('utf-8'))} bytes")
-    
-    compressed3, decompressed3 = run_experiment(text3)
-    size_bytes3 = len(pickle.dumps(compressed3))
-    
-    print(f"\nCompressed: {compressed3}")
-    print(f"Compressed size: {size_bytes3} bytes ({len(compressed3)} tuples)")
-    print(f"Compression ratio: {len(text3.encode('utf-8')) / size_bytes3:.2f}x")
-    
-    print(f"\nLossless check: {text3 == decompressed3} ✓" if text3 == decompressed3 else "\nLossless check: False ✗")
+    import tempfile
 
+    text = "Hello world. This is a PyTorch autoencoder for compression."
+    print(f"Original: {text!r}")
+    print(f"Original size: {len(text.encode('utf-8'))} bytes")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        train(text, tmp)
+        compressed, decompressed = run_experiment(text, tmp)
+        size_data = len(pickle.dumps(compressed))
+        model_path = os.path.join(tmp, "model", MODEL_FILENAME)
+        size_model = os.path.getsize(model_path) if os.path.isfile(model_path) else 0
+        print(f"\nCompressed (latents + metadata): {size_data} bytes pickle")
+        print(f"Model file: {size_model} bytes")
+        print(f"Decompressed: {decompressed!r}")
+        print(f"\nLossless: {text == decompressed}")

@@ -57,6 +57,19 @@ Make sure your algorithm:
 - Handles edge cases (empty strings, very short strings, etc.)
 - Is deterministic (same input always produces same output)
 
+Optional: model training (e.g. PyTorch autoencoder)
+- Data flow: train(text, results_dir) trains the model on text and saves encoder/decoder weights.
+  In run_experiment: compress(text) runs the ENCODER on text and returns compressed_data (codes/latents).
+  decompress(compressed_data) runs the DECODER on that compressed_data to reconstruct text.
+  So compressed_data is the encoder output and the decoder input; the model files are the weights.
+- You may optionally define train(text, results_dir) to train a model and save it under results_dir.
+  The evaluator will call train(text, results_dir) once before run_experiment when present.
+- run_experiment(text, results_dir=None) may receive results_dir; use it to load the trained model
+  and to save any model files. Save model files under results_dir/model/ so they are counted in
+  total compressed size (the evaluator includes the size of results_dir/model/ in compressed size).
+- Total compressed size therefore includes: pickle size of compressed_data + program size + any
+  files under results_dir/model/. Keep models small if you use this option.
+
 Be creative and try novel combinations of techniques!"""
 
 

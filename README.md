@@ -94,14 +94,47 @@ llm_models = ["gpt-4o-mini", "gpt-4o"] # note that OpenAI models must be used in
 
 ## Results
 
-Results are saved to `compression/results_compression/`:
+Results are saved under the directory you pass as `--results-dir` (e.g. `compression/results_compression/` when run from `compression/`):
 - `best/` - Best compression algorithm found
 - `gen_N/` - Each generation's attempts
-- `compression_evolution.sqlite` - Full evolution database
 
-View with the WebUI:
+The evolution **database** is stored at the path you pass as `--db-path`, which is **relative to the directory you run evolution from**. If you run from `compression/` with `--db-path compression_evolution.sqlite`, the DB is at `compression/compression_evolution.sqlite` (same folder as `run_evolution.py`), **not** inside `results_compression/`.
+
+### Viewing results in the WebUI
+
+Run the visualizer from **project root** (the repo root, where `compression/` and `shinka/` live):
+
 ```bash
-uv run shinka_visualize --port 8888 --open
+uv run python shinka/shinka_visualize --port 8888 --open compression --db compression/results_compression_v2/compression_evolution_v2.sqlite
+```
+
+- First argument (`compression`) = directory to search; must be the folder that **contains** the DB file.
+- `--db` = path to the `.sqlite` file **relative to that directory**.
+
+So:
+- If the DB is at `compression/compression_evolution_v2.sqlite` (default when you run evolution from `compression/` with `--db-path compression_evolution_v2.sqlite`), use: first arg `compression`, `--db compression_evolution_v2.sqlite`.
+- If the DB is inside the results dir, e.g. `compression/results_compression_v2/compression_evolution_v2.sqlite` (because you used `--db-path results_compression_v2/compression_evolution_v2.sqlite`), use: first arg `compression`, `--db results_compression_v2/compression_evolution_v2.sqlite`.
+
+## Restarting or starting a fresh run
+
+Shinka resumes automatically when it finds an existing results directory and database. To **restart from scratch** (gen 0) or **start a completely new run**:
+
+**Option A – Restart (same results dir, wipe previous run)**  
+From the `compression/` directory, remove the results dir and SQLite DB, then run as usual:
+
+```bash
+cd compression
+rm -rf results_compression
+rm -f compression_evolution.sqlite
+uv run python run_evolution.py
+```
+
+**Option B – New run (keep old run, start a separate one)**  
+Use a different results dir and DB path so the previous run is left intact:
+
+```bash
+cd compression
+uv run python run_evolution.py --results-dir results_compression_v2 --db-path compression_evolution_v2.sqlite
 ```
 
 ## Troubleshooting
